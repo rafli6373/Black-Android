@@ -5,6 +5,8 @@
 // options a click picks the value or arrow under it, the left button held on a slider drags it.
 #include <strings.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -38,7 +40,24 @@ constexpr uint32_t kControllerAimHeld = 0x104;
 
 // esi the player's controller, xmm2 the zoom scale, kept for the touch controls' scope zoom. The game adds the stick,
 // clamps the pitch and wraps the yaw after this.
+namespace {
+std::atomic<int64_t> g_play_ms{0};
+std::atomic<bool> g_in_menu{false};
+int64_t PlayNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+
+namespace game {
+bool PlayActive() {
+    return !g_in_menu.load(std::memory_order_relaxed) &&
+           PlayNowMs() - g_play_ms.load(std::memory_order_relaxed) < 250;
+}
+}  // namespace game
+
 void MouseLook(X86Context& ctx, uint8_t*) {
+    g_play_ms.store(PlayNowMs(), std::memory_order_relaxed);
     game::g_zoom = ctx.xmm[2].f[0];
     game::Aimbot(ctx);
     float dx;
@@ -344,6 +363,7 @@ void Menu(X86Context& ctx, uint32_t ui) {
     const char* name = static_cast<const char*>(HostPtr(ui + kPageName));
     bool menu = IsMenuPage(name);
     input::SetMenu(menu);
+    g_in_menu.store(menu, std::memory_order_relaxed);
     int wheel = input::TakeWheel();
     Pointer p;
     bool pointer = menu && !game::OptionsCapturing() && input::Cursor(p.x, p.y, p.down);

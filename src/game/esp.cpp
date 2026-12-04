@@ -1,6 +1,7 @@
 // The cheats page's ESP LINES: each living enemy gets a box round it and a line to it from the bottom of the screen,
 // drawn over the finished frame with the view the scene was drawn with. AIMBOT: while the player aims in the view
 // turns to the body of the living enemy nearest the crosshair
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -117,12 +118,57 @@ Vertex* Segment(Vertex* v, float x0, float y0, float x1, float y1, float width) 
 namespace game {
 
 // the device's view and projection as the scene draws them (D3DDevice_SetTransform, view 0 and projection 1)
+// checks whether any living enemy overlaps the exact screen center so the night-visible crosshair lights up on target
+void UpdateCrosshairTarget() {
+    if (!Opt().crosshair || !g_camera || !R32(kWorld)) {
+        g_crosshair_target.store(0, std::memory_order_relaxed);
+        return;
+    }
+    constexpr float kMaxCrosshairRange = 80.0f;
+    uint32_t viewport = SYM(D3D_Device) + XDK_CDevice_Viewport;
+    float vx = float(R32(viewport)), vy = float(R32(viewport + 4));
+    float vw = float(R32(viewport + 8)), vh = float(R32(viewport + 12));
+    if (!(vw > 0) || !(vh > 0)) {
+        g_crosshair_target.store(0, std::memory_order_relaxed);
+        return;
+    }
+    float cx = vx + vw * 0.5f, cy = vy + vh * 0.5f;
+    auto now = std::chrono::steady_clock::now();
+    uint8_t best = 0;
+    for (size_t i = 0; i < g_count; i++) {
+        uint32_t who = g_seen[i].who;
+        if (!who || now - g_seen[i].at > kSeen || R32(who + kCharKind) != kEnemyKind || R32(who + kCharDying)) continue;
+        const float* at = &G<float>(who + kCharPosition);
+        float chest[3] = {at[0], at[1] + kChest, at[2]}, clip[4];
+        if (!Clip(chest, clip) || clip[3] > kMaxCrosshairRange) continue;
+        float feet[3] = {at[0], at[1], at[2]};
+        float head[3] = {at[0], at[1] + kHeight, at[2]};
+        float f[2], h[2];
+        if (!Project(feet, vx, vy, vw, vh, f) || !Project(head, vx, vy, vw, vh, h)) continue;
+        float box_h = f[1] - h[1];
+        if (!(box_h > 1.0f)) continue;
+        float half_w = box_h * kBoxWidth * 0.5f;
+        float ex = (f[0] + h[0]) * 0.5f;
+        float pad_x = std::max(vw * 0.008f, half_w * 0.16f);
+        float pad_y = std::max(vh * 0.010f, box_h * 0.06f);
+        if (cx >= ex - half_w - pad_x && cx <= ex + half_w + pad_x && cy >= h[1] - pad_y && cy <= f[1] + pad_y) {
+            if (cy <= h[1] + box_h * 0.25f) {
+                best = 2;
+                break;
+            }
+            best = 1;
+        }
+    }
+    g_crosshair_target.store(best, std::memory_order_relaxed);
+}
+
 void EspCamera() {
     uint32_t transforms = SYM(D3D_Device) + XDK_CDevice_Transforms;
     std::memcpy(g_view, HostPtr(transforms), sizeof(g_view));
     std::memcpy(g_projection, HostPtr(transforms + 64), sizeof(g_projection));
     g_camera = true;
     g_camera_frame++;
+    UpdateCrosshairTarget();
 }
 
 // esi the player's controller in its look update, before the game clamps the pitch and wraps the yaw; while the
@@ -204,6 +250,6 @@ void DrawEsp(X86Context& ctx, float unit) {
 X86_EXTERN_FUNC(__imp__sub_001DFD90);
 X86_FUNC(sub_001DFD90) {
     uint32_t who = ctx.ecx;
-    if ((game::Opt().esp || game::Opt().aimbot) && who && R32(who + kCharKind) == kEnemyKind && !R32(who + kCharDying)) Remember(who);
+    if ((game::Opt().esp || game::Opt().aimbot || game::Opt().crosshair) && who && R32(who + kCharKind) == kEnemyKind && !R32(who + kCharDying)) Remember(who);
     __imp__sub_001DFD90(ctx, base);
 }

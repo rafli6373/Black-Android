@@ -110,6 +110,17 @@ constexpr uint32_t kScreenFilters[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 const char* const kScreenFilterNames[] = {"OFF",       "CRT LIGHT", "CRT STRONG",   "SHARPEN",
                                           "VIBRANT",   "NOIR",      "SEPIA",        "NIGHT VISION",
                                           "VHS",       "CINEMATIC", "THERMAL",      "CYBERPUNK"};
+constexpr uint32_t kCrosshairs[] = {0, 1, 2, 3, 4, 5, 6};
+const char* const kCrosshairNames[] = {
+    "OFF",
+    "NEON GREEN DOT",
+    "RED DOT REFLEX",
+    "CYAN TACTICAL",
+    "YELLOW HOLO",
+    "WHITE PRO CROSS",
+    "PURE DOT ONLY",
+};
+static_assert(std::size(kCrosshairs) == std::size(kCrosshairNames));
 constexpr uint32_t kWeaponSkins[] = {
     0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18,
     19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
@@ -321,7 +332,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kCheckUpdates, kTouchSensitivity, kLeftDeadzone, kRightDeadzone, kLeftSensitivity, kRightSensitivity,
              kScreenFilter, kGyroInvertX, kGyroInvertY, kUnlockLevels, kUnlockBlackOps, kTouchSkin, kCredit, kBloom,
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
-             kDynamicMax, kDynamicHold, kRecommendedPreset, kGraphicsPreset, kWeaponSkin };
+             kDynamicMax, kDynamicHold, kRecommendedPreset, kGraphicsPreset, kWeaponSkin, kBrightness, kCrosshair, kCrosshairSize };
 
 using rows::Kind;
 using rows::Row;
@@ -332,6 +343,9 @@ constexpr Row kGraphicsRows[] = {
     {Kind::Value, kRecommendedPreset, "RECOMMENDED FOR PHONE"},
     {Kind::Value, kGraphicsPreset, "GRAPHICS PRESET"},
     {Kind::Heading, -1, "DISPLAY"},
+    {Kind::Value, kBrightness, "BRIGHTNESS"},
+    {Kind::Value, kCrosshair, "CROSSHAIR"},
+    {Kind::Value, kCrosshairSize, "CROSSHAIR SIZE"},
     {Kind::Value, kRenderResolution, "RENDER RESOLUTION"},
     {Kind::Value, kFov, "FIELD OF VIEW"},
     {Kind::Value, kViewmodelFov, "VIEWMODEL FIELD OF VIEW"},
@@ -395,10 +409,13 @@ constexpr Row kCheatRows[] = {
     {Kind::Heading, -1, "DEVICE PROFILE"},
     {Kind::Value, kRecommendedPreset, "RECOMMENDED FOR PHONE"},
     {Kind::Value, kGraphicsPreset, "GRAPHICS PRESET"},
+    {Kind::Value, kBrightness, "BRIGHTNESS"},
     {Kind::Value, kScreenFilter, "SCREEN FILTER"},
     {Kind::Value, kRenderResolution, "RENDER RESOLUTION"},
     {Kind::Value, kFpsCounter, "FPS COUNTER"},
     {Kind::Heading, -1, "WEAPONS"},
+    {Kind::Value, kCrosshair, "CROSSHAIR"},
+    {Kind::Value, kCrosshairSize, "CROSSHAIR SIZE"},
     {Kind::Value, kWeaponSkin, "WEAPON SKIN"},
     {Kind::Value, kInfiniteAmmo, "INFINITE AMMO"},
     {Kind::Value, kInfiniteGrenades, "INFINITE GRENADES"},
@@ -668,6 +685,20 @@ bool StepDisplayRow(int id, int step, Settings& s, char (&text)[64]) {
         case kAntiAliasing:
             std::snprintf(text, sizeof(text), "%s",
                           kAntiAliasingNames[StepTable(kAntiAliasings, o.anti_aliasing, step)]);
+            return true;
+        case kBrightness:
+            // 50% to 250% in steps of 10 (100% is game default, >100% lifts dark night shadows cleanly)
+            if (step) o.brightness = uint32_t(StepRange(int(o.brightness), 50, 250, 10, step));
+            std::snprintf(text, sizeof(text), o.brightness == 100 ? "%u%% (DEFAULT)" : "%u%%", o.brightness);
+            return true;
+        case kCrosshair:
+            std::snprintf(text, sizeof(text), "%s",
+                          kCrosshairNames[StepTable(kCrosshairs, o.crosshair, step)]);
+            return true;
+        case kCrosshairSize:
+            // 60% to 180% in steps of 10
+            if (step) o.crosshair_size = uint32_t(StepRange(int(o.crosshair_size), 60, 180, 10, step));
+            std::snprintf(text, sizeof(text), o.crosshair_size == 100 ? "%u%% (DEFAULT)" : "%u%%", o.crosshair_size);
             return true;
         case kScreenFilter:
             std::snprintf(text, sizeof(text), "%s",
@@ -1296,6 +1327,7 @@ bool rows::Enabled(const Row& row) {
         case kDynamicMin:
         case kDynamicMax:
         case kDynamicHold: return dynamic;
+        case kCrosshairSize: return game::Opt().crosshair != 0;
         default: return true;
     }
 }
@@ -1316,6 +1348,141 @@ void ToggleMenu() {
     if (open) input::ReleaseCursor();
 }
 
+namespace {
+
+// High-contrast illuminated aiming dot & tactical reticle drawn at native screen resolution so aiming stays razor-sharp
+// in dark / night levels; automatically snaps to crimson red (or bright gold for red-dot mode) when aimed on an enemy.
+void DrawCrosshair() {
+    uint32_t style = game::Opt().crosshair;
+    if (!style || MenuOpen() || game::g_hide_hud.load(std::memory_order_relaxed) || !game::PlayActive() || !game::HudShown())
+        return;
+
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!vp || vp->Size.x <= 0.0f || vp->Size.y <= 0.0f) return;
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImVec2 c = vp->GetCenter();
+    float scale = float(std::clamp(game::Opt().crosshair_size, 60u, 180u)) / 100.0f;
+    float unit = std::max(1.0f, vp->Size.y / 720.0f) * scale;
+    uint8_t target = game::g_crosshair_target.load(std::memory_order_relaxed);
+    float zoom = game::g_zoom.load(std::memory_order_relaxed);
+    bool scoped = zoom < 0.60f;
+    bool aiming = zoom < 0.95f;
+    float gap_mul = aiming ? 0.68f : 1.0f;
+
+    int cr = 60, cg = 255, cb = 100;
+    if (style == 2) { cr = 255; cg = 50; cb = 50; }
+    else if (style == 3) { cr = 30; cg = 235; cb = 255; }
+    else if (style == 4) { cr = 255; cg = 235; cb = 35; }
+    else if (style == 5) { cr = 255; cg = 255; cb = 255; }
+    else if (style == 6) { cr = 65; cg = 255; cb = 105; }
+
+    // Enemy lock-on color shift so enemies in pitch-black darkness give instant visual confirmation
+    if (target >= 1) {
+        if (style == 2) {
+            cr = 255; cg = target == 2 ? 235 : 195; cb = 30;
+        } else {
+            cr = 255; cg = target == 2 ? 72 : 38; cb = target == 2 ? 24 : 38;
+        }
+    }
+
+    ImU32 core = IM_COL32(cr, cg, cb, 255);
+    ImU32 glow_outer = IM_COL32(cr, cg, cb, target ? 90 : 58);
+    ImU32 glow_inner = IM_COL32(cr, cg, cb, target ? 145 : 100);
+    ImU32 outline = IM_COL32(0, 0, 0, 235);
+    ImU32 spark = target == 2 ? IM_COL32(255, 245, 130, 245) : IM_COL32(255, 255, 255, 215);
+
+    auto line_outlined = [&](ImVec2 a, ImVec2 b, float thick) {
+        dl->AddLine(a, b, outline, thick + std::max(2.0f, 1.8f * unit));
+        dl->AddLine(a, b, core, thick);
+    };
+    auto draw_glow_dot = [&](float r) {
+        dl->AddCircleFilled(c, r * 2.4f, glow_outer, 24);
+        dl->AddCircleFilled(c, r * 1.55f, glow_inner, 24);
+        dl->AddCircleFilled(c, r + std::max(1.25f, 1.15f * unit), outline, 24);
+        dl->AddCircleFilled(c, r, core, 24);
+        dl->AddCircleFilled(c, std::max(1.0f, r * 0.42f), spark, 16);
+    };
+
+    float dot_r = std::max(2.2f, 2.7f * unit);
+
+    if (scoped) {
+        // Inside sniper/ACOG scope: clean luminous center micro-dot that never clutters the mil-dot lines
+        draw_glow_dot(dot_r * 0.88f);
+        if (target >= 1) {
+            float rr = dot_r * 2.6f;
+            dl->AddCircle(c, rr, outline, 24, std::max(2.2f, 2.0f * unit));
+            dl->AddCircle(c, rr, core, 24, std::max(1.2f, 1.1f * unit));
+        }
+        return;
+    }
+
+    if (style == 1) {  // NEON GREEN DOT + slim tactical outer ticks
+        float g = 7.8f * unit * gap_mul;
+        float len = 5.4f * unit;
+        float th = std::max(1.4f, 1.6f * unit);
+        line_outlined(ImVec2(c.x - g - len, c.y), ImVec2(c.x - g, c.y), th);
+        line_outlined(ImVec2(c.x + g, c.y), ImVec2(c.x + g + len, c.y), th);
+        line_outlined(ImVec2(c.x, c.y - g - len), ImVec2(c.x, c.y - g), th);
+        line_outlined(ImVec2(c.x, c.y + g), ImVec2(c.x, c.y + g + len), th);
+        draw_glow_dot(dot_r * 1.05f);
+    } else if (style == 2) {  // RED DOT REFLEX (illuminated reflex dot + subtle outer optic ring)
+        float ring_r = 12.0f * unit * gap_mul;
+        float th = std::max(1.2f, 1.3f * unit);
+        dl->AddCircle(c, ring_r, IM_COL32(0, 0, 0, 175), 36, th + std::max(1.8f, 1.5f * unit));
+        dl->AddCircle(c, ring_r, IM_COL32(cr, cg, cb, target ? 235 : 170), 36, th);
+        draw_glow_dot(dot_r * 1.18f);
+    } else if (style == 3) {  // CYAN TACTICAL (crisp 4-arm tactical cross + center dot)
+        float g = 6.5f * unit * gap_mul;
+        float len = 8.5f * unit;
+        float th = std::max(1.6f, 1.9f * unit);
+        line_outlined(ImVec2(c.x - g - len, c.y), ImVec2(c.x - g, c.y), th);
+        line_outlined(ImVec2(c.x + g, c.y), ImVec2(c.x + g + len, c.y), th);
+        line_outlined(ImVec2(c.x, c.y - g - len), ImVec2(c.x, c.y - g), th);
+        line_outlined(ImVec2(c.x, c.y + g), ImVec2(c.x, c.y + g + len), th);
+        draw_glow_dot(dot_r * 0.98f);
+    } else if (style == 4) {  // YELLOW HOLO (EOTech military holo ring + 4 ticks + bright center dot)
+        float ring_r = 13.5f * unit * gap_mul;
+        float tick = 4.2f * unit;
+        float th = std::max(1.4f, 1.6f * unit);
+        dl->AddCircle(c, ring_r, outline, 40, th + std::max(2.0f, 1.7f * unit));
+        dl->AddCircle(c, ring_r, core, 40, th);
+        line_outlined(ImVec2(c.x - ring_r - tick, c.y), ImVec2(c.x - ring_r + 1.0f, c.y), th);
+        line_outlined(ImVec2(c.x + ring_r - 1.0f, c.y), ImVec2(c.x + ring_r + tick, c.y), th);
+        line_outlined(ImVec2(c.x, c.y - ring_r - tick), ImVec2(c.x, c.y - ring_r + 1.0f), th);
+        line_outlined(ImVec2(c.x, c.y + ring_r - 1.0f), ImVec2(c.x, c.y + ring_r + tick), th);
+        draw_glow_dot(dot_r * 1.02f);
+    } else if (style == 5) {  // WHITE PRO CROSS (CS2 esports white cross + dot + heavy black rim)
+        float g = 5.4f * unit * gap_mul;
+        float len = 8.2f * unit;
+        float th = std::max(1.8f, 2.0f * unit);
+        line_outlined(ImVec2(c.x - g - len, c.y), ImVec2(c.x - g, c.y), th);
+        line_outlined(ImVec2(c.x + g, c.y), ImVec2(c.x + g + len, c.y), th);
+        line_outlined(ImVec2(c.x, c.y - g - len), ImVec2(c.x, c.y - g), th);
+        line_outlined(ImVec2(c.x, c.y + g), ImVec2(c.x, c.y + g + len), th);
+        draw_glow_dot(dot_r * 0.92f);
+    } else {  // 6: PURE DOT ONLY (clean luminous night-visible pinpoint dot)
+        draw_glow_dot(dot_r * 1.25f);
+    }
+
+    // Crisp diagonal hit-lock micro-brackets on headshot alignment (or subtle lock ring on body in Pure Dot mode)
+    if (target == 2) {
+        float d0 = dot_r * 2.1f;
+        float d1 = d0 + 4.2f * unit;
+        float th = std::max(1.4f, 1.5f * unit);
+        line_outlined(ImVec2(c.x - d0, c.y - d0), ImVec2(c.x - d1, c.y - d1), th);
+        line_outlined(ImVec2(c.x + d0, c.y - d0), ImVec2(c.x + d1, c.y - d1), th);
+        line_outlined(ImVec2(c.x - d0, c.y + d0), ImVec2(c.x - d1, c.y + d1), th);
+        line_outlined(ImVec2(c.x + d0, c.y + d0), ImVec2(c.x + d1, c.y + d1), th);
+    } else if (target == 1 && style == 6) {
+        float rr = dot_r * 2.5f;
+        dl->AddCircle(c, rr, outline, 28, std::max(2.2f, 2.0f * unit));
+        dl->AddCircle(c, rr, core, 28, std::max(1.2f, 1.1f * unit));
+    }
+}
+
+}  // namespace
+
 void DrawUi(double fps) {
     game::g_fps = float(fps);
     ImGuiIO& io = ImGui::GetIO();
@@ -1324,6 +1491,7 @@ void DrawUi(double fps) {
     io.KeyRepeatRate = 0.1f;  // held arrows step ten times a second, ImGui's twenty is too fast for settings
     // scale the font with the output height
     io.FontGlobalScale = std::max(1.0f, io.DisplaySize.y / 720.0f);
+    DrawCrosshair();
     if (MenuOpen()) {
         PollCapture();
         DrawPanel();

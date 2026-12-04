@@ -48,6 +48,9 @@ void Load(const void* table) {
 // after the settings load, before boot
 void Init() {
     Opt().weapon_skin = std::min<uint32_t>(Opt().weapon_skin, 54u);
+    Opt().brightness = std::clamp<uint32_t>(Opt().brightness, 50u, 250u);
+    Opt().crosshair = std::min<uint32_t>(Opt().crosshair, 6u);
+    Opt().crosshair_size = std::clamp<uint32_t>(Opt().crosshair_size, 60u, 180u);
     BootLanguage();  // latched before the options can change the setting
     input::LoadBindings();
     audio::SetOutputMode(Opt().audio_output);
@@ -100,6 +103,9 @@ const app::GameInfo app::kGame = {
                 {"hdr", &game::Opt().hdr, nullptr},
                 {"fmv_scale", nullptr, &game::Opt().fmv_scale},
                 {"screen_filter", nullptr, &game::Opt().screen_filter},
+                {"brightness", nullptr, &game::Opt().brightness},
+                {"crosshair", nullptr, &game::Opt().crosshair},
+                {"crosshair_size", nullptr, &game::Opt().crosshair_size},
                 {"weapon_skin_v4", nullptr, &game::Opt().weapon_skin},
                 {"invert_mouse", &game::Opt().invert_mouse, nullptr},
                 {"hold_aim", &game::Opt().hold_aim, nullptr},

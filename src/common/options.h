@@ -19,6 +19,9 @@ struct Options {
     // a look over the frame: 0 none, 1 and 2 a CRT (light, strong), 3 sharpen, 4 vibrant, 5 noir, 6 sepia,
     // 7 night vision, 8 VHS, 9 cinematic, 10 thermal, 11 cyberpunk
     uint32_t screen_filter = 0;
+    uint32_t brightness = 120;  // 50 to 250 percent (100 = game default, >100 lifts dark night shadows)
+    uint32_t crosshair = 1;  // 0 off, 1 neon green dot, 2 red dot reflex, 3 cyan tactical, 4 yellow holo, 5 white pro cross, 6 pure dot
+    uint32_t crosshair_size = 100;  // 60 to 180 percent of base reticle size
     uint32_t weapon_skin = 1;  // 0 off, 1 auto gold beast (35..51), 2 auto tactical (18..34), 3 auto mythic (1..17), 4..54 manual
     bool reload_blur = true;
     bool bloom = true;  // the glow added over bright parts of the frame (native/vulkan.cpp)
@@ -74,6 +77,8 @@ inline std::atomic<float> g_zoom{1.0f};
 inline std::atomic<bool> g_focus_paused{false};  // the game thread waits while the app is in the background
 inline std::atomic<uint32_t> g_focus_pauses{0};  // focus pauses ended so far
 void WaitWhileUnfocused();  // native/game_host.cpp: game thread, before the present
+inline std::atomic<uint8_t> g_crosshair_target{0};  // 0 none, 1 enemy body under crosshair, 2 enemy head under crosshair
 bool HudShown();  // src/game/hud.cpp: the player's HUD drew lately, a hint's pause too
+bool PlayActive();  // src/game/mouse.cpp: player look update ran lately and not in menus
 
 }  // namespace game

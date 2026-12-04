@@ -98,10 +98,18 @@ O vs(uint id : SV_VertexID) {
     o.uv = uvrect.xy + t * uvrect.zw;
     return o;
 }
-float3 Fetch(float2 uv) {
+float3 SampleOne(float2 uv) {
     float3 c = img.SampleLevel(ls, uv, 0).rgb;
     if (opts.x > 0) c = float3(lut.Sample(ps, float2(c.r, 0.5)).r, lut.Sample(ps, float2(c.g, 0.5)).g, lut.Sample(ps, float2(c.b, 0.5)).b);
     return c;
+}
+float3 Fetch(float2 uv) {
+    if (opts.z > 1.5) {
+        float2 h = src.xy * 0.5;
+        return 0.25 * (SampleOne(uv + float2(-h.x, -h.y)) + SampleOne(uv + float2(h.x, -h.y)) +
+                       SampleOne(uv + float2(-h.x, h.y)) + SampleOne(uv + float2(h.x, h.y)));
+    }
+    return SampleOne(uv);
 }
 float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 float Noise(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
@@ -136,8 +144,24 @@ float3 Fxaa(float2 uv) {
     return lb < lo || lb > hi ? a : b;
 }
 
+// brightness & night shadow-lift curve (post.z = brightness / 100.0; 1.0 = untouched)
+float3 Bright(float3 c) {
+    float b = post.z - 1.0;
+    if (abs(b) < 0.001) return c;
+    c = saturate(c);
+    if (b > 0.0) {
+        float inv_gamma = 1.0 / (1.0 + b * 0.78);
+        c = pow(max(c, 0.0001), inv_gamma);
+        c = c * (1.0 + b * 0.18) + b * 0.022 * (1.0 - c);
+    } else {
+        float gamma = 1.0 - b * 0.85;
+        c = pow(max(c, 0.0001), gamma) * (1.0 + b * 0.30);
+    }
+    return saturate(c);
+}
+
 // the frame at a point with what the graphics settings add before a filter
-float3 Frame(float2 uv) { return Tone(post.y > 0 ? Fxaa(uv) : Fetch(uv)); }
+float3 Frame(float2 uv) { return Bright(Tone(post.y > 0 ? Fxaa(uv) : Fetch(uv))); }
 
 float4 psplain(O i) : SV_Target { return float4(Frame(i.uv), 1); }
 
@@ -165,7 +189,7 @@ float4 pssharpen(O i) : SV_Target {
     float3 w = Fetch(i.uv - float2(src.x, 0)), e = Fetch(i.uv + float2(src.x, 0));
     float3 lo = min(c, min(min(n, s), min(w, e))), hi = max(c, max(max(n, s), max(w, e)));
     float3 amp = sqrt(saturate(min(lo, 1 - hi) / max(hi, 1e-4)));
-    return float4(Tone(saturate(c + (4 * c - n - s - w - e) * amp * 0.35)), 1);
+    return float4(Bright(Tone(saturate(c + (4 * c - n - s - w - e) * amp * 0.35))), 1);
 }
 
 float4 pscolor(O i) : SV_Target {
@@ -1986,7 +2010,7 @@ bool VulkanBackend::CreateLayouts() {
     VK_CHECK(vkCreatePipelineLayout(dev_, &pi, nullptr, &layout_));
     // pipelines from earlier runs: building them is what stutters on a phone
     std::vector<char> blob;
-    std::ifstream f(app::ExeDir() / "shadercache" / "pipelines_v5.bin", std::ios::binary);
+    std::ifstream f(app::ExeDir() / "shadercache" / "pipelines_v6.bin", std::ios::binary);
     if (f) blob.assign(std::istreambuf_iterator<char>(f), {});
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     ci.initialDataSize = blob.size();
@@ -3614,11 +3638,13 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     uint32_t filter = std::min(game::Opt().screen_filter, 11u);
     uint32_t crt = filter <= 2 ? filter : 0;
     bool fxaa = game::Opt().anti_aliasing == 1, ssaa = game::Opt().anti_aliasing == 2;
-    bool post = game::Opt().hdr || fxaa;
+    uint32_t bright_pct = std::clamp(game::Opt().brightness, 50u, 250u);
+    bool post = game::Opt().hdr || fxaa || bright_pct != 100;
     // opts.z: the taps a side over each screen pixel, 2 averaging SSAA's samples
     float c[24] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, ssaa ? 2.0f : 1.0f, 1};
     c[20] = game::Opt().hdr ? 1.0f : 0.0f;
     c[21] = fxaa ? 1.0f : 0.0f;
+    c[22] = float(bright_pct) / 100.0f;
     if (t) {
         // a texel of the frame, seconds that wrap before a float loses them, the colour look (4 vibrant on)
         using clock = std::chrono::steady_clock;
@@ -3818,7 +3844,7 @@ void VulkanBackend::SavePipelineCache() {
     if (vkGetPipelineCacheData(dev_, cache_, &size, nullptr) != VK_SUCCESS || size == cache_saved_) return;
     std::vector<char> blob(size);
     if (vkGetPipelineCacheData(dev_, cache_, &size, blob.data()) != VK_SUCCESS) return;
-    std::filesystem::path p = app::ExeDir() / "shadercache" / "pipelines_v5.bin", tmp = p;
+    std::filesystem::path p = app::ExeDir() / "shadercache" / "pipelines_v6.bin", tmp = p;
     tmp += ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary);
