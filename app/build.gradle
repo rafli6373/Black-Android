@@ -46,15 +46,19 @@ android {
         }
     }
 
-    // the release key from BLACK_KEYSTORE (a .jks path) and its passwords, as the release workflow sets them
+    // the release key from BLACK_KEYSTORE (a .jks path), or the repo's consistent dev-debug keystore so APK updates
+    // always keep the exact same signature and install cleanly over previous builds without uninstalling
     def keystore = System.getenv("BLACK_KEYSTORE")
+    if (!keystore && file("../ci/dev-debug.keystore").exists()) {
+        keystore = file("../ci/dev-debug.keystore").absolutePath
+    }
     signingConfigs {
         if (keystore) {
             release {
                 storeFile file(keystore)
-                storePassword System.getenv("BLACK_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("BLACK_KEY_ALIAS")
-                keyPassword System.getenv("BLACK_KEY_PASSWORD")
+                storePassword System.getenv("BLACK_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias System.getenv("BLACK_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword System.getenv("BLACK_KEY_PASSWORD") ?: "android"
             }
         }
     }

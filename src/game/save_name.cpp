@@ -11,6 +11,7 @@
 #include <system_error>
 
 #include "app/app.h"
+#include "common/options.h"
 #include "core/log.h"
 #include "xdk/hle.h"
 
@@ -20,7 +21,7 @@ namespace {
 
 constexpr uint32_t kSaveNameId = 0x7D0DDAB7;  // FE_MCSAVE_PROFILE
 constexpr char kEnglish[] = "Profile";         // as MainUS.bin has it
-constexpr char kSaves[] = "hdd/E/UDATA/45410083";
+constexpr char kSaves[] = "E/UDATA/45410083";
 constexpr uint32_t kRoom = 128;  // as prompts.cpp's copies: the game copies up to 127 bytes of a string
 constexpr size_t kMaxMeta = 4096;
 
@@ -65,7 +66,7 @@ std::string DiskName() {
     std::error_code ec;
     std::string name = kEnglish;
     std::filesystem::file_time_type newest{};
-    for (const auto& dir : std::filesystem::directory_iterator(app::ExeDir() / kSaves, ec)) {
+    for (const auto& dir : std::filesystem::directory_iterator(game::HddDir() / kSaves, ec)) {
         std::filesystem::path meta = dir.path() / "SaveMeta.xbx";
         auto when = std::filesystem::last_write_time(meta, ec);
         if (ec || when < newest) continue;

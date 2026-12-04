@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <string>
 
@@ -80,5 +81,6 @@ void WaitWhileUnfocused();  // native/game_host.cpp: game thread, before the pre
 inline std::atomic<uint8_t> g_crosshair_target{0};  // 0 none, 1 enemy body under crosshair, 2 enemy head under crosshair
 bool HudShown();  // src/game/hud.cpp: the player's HUD drew lately, a hint's pause too
 bool PlayActive();  // src/game/mouse.cpp: player look update ran lately and not in menus
+std::filesystem::path HddDir();  // native/main.cpp: persistent virtual HDD save directory
 
 }  // namespace game

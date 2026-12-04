@@ -296,6 +296,56 @@ void Pace() {
 
 namespace {
 
+std::filesystem::path g_hdd_dir;
+
+bool HasRegularFiles(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) return false;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             dir, std::filesystem::directory_options::skip_permission_denied, ec);
+         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code fe;
+        if (it->is_regular_file(fe)) return true;
+    }
+    return false;
+}
+
+// Keep Xbox save data & mission progress in /storage/emulated/0/Black/saves/hdd so uninstalling or reinstalling
+// the APK never wipes progress; automatically migrates existing saves from Android/data/com.racas.black/files/hdd.
+void InitHddDir() {
+    namespace fs = std::filesystem;
+    fs::path legacy_hdd = app::ExeDir() / "hdd";
+    fs::path shared_hdd = fs::path("/storage/emulated/0/Black/saves/hdd");
+    std::error_code ec;
+    fs::create_directories(shared_hdd, ec);
+    bool writable = false;
+    if (!ec) {
+        fs::path probe = shared_hdd / ".write_probe";
+        {
+            std::ofstream f(probe, std::ios::binary | std::ios::trunc);
+            if (f) {
+                f.put('1');
+                f.flush();
+                writable = bool(f);
+            }
+        }
+        std::error_code rm_ec;
+        fs::remove(probe, rm_ec);
+    }
+    if (writable) {
+        if (!HasRegularFiles(shared_hdd) && HasRegularFiles(legacy_hdd)) {
+            std::error_code cp_ec;
+            fs::copy(legacy_hdd, shared_hdd, fs::copy_options::recursive | fs::copy_options::skip_existing, cp_ec);
+            if (!cp_ec) LOGR("Saves: migrated existing saves from %s to %s", legacy_hdd.c_str(), shared_hdd.c_str());
+            else LOGW("Saves: migration warning: %s", cp_ec.message().c_str());
+        }
+        g_hdd_dir = shared_hdd;
+    } else {
+        g_hdd_dir = legacy_hdd;
+    }
+    LOGR("Saves: using %s", g_hdd_dir.c_str());
+}
+
 void InitUi() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -339,6 +389,13 @@ void Dispatch(const SDL_Event& e) {
 
 }  // namespace
 
+namespace game {
+std::filesystem::path HddDir() {
+    if (!g_hdd_dir.empty()) return g_hdd_dir;
+    return app::ExeDir() / "hdd";
+}
+}  // namespace game
+
 int main(int, char**) {
     LogToLogcat();
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -370,7 +427,8 @@ int main(int, char**) {
     InitUi();
     input::Init();
     if (app::kGame.window) app::kGame.window(g_window);
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / "hdd").string())) {
+    InitHddDir();
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), game::HddDir().string())) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, Utf8(app::kGame.short_title).c_str(),
                                  "The game failed to start, see the log in the logs folder.", g_window);
         return 1;
